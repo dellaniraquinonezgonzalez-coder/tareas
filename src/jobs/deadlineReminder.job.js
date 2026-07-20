@@ -1,42 +1,122 @@
 const cron = require('node-cron');
 const Task = require('../models/Task');
-const { enviarCorreo, plantillaRecordatorioTarea } = require('../services/email.service');
 
-// Corre todos los días (por defecto 8:00am, configurable con REMINDER_CRON).
-// Busca tareas cuya fechaLimite sea "mañana" y aún no estén terminadas,
-// para avisarle a la persona asignada que se le acaba el tiempo.
+const {
+  enviarCorreo,
+  plantillaRecordatorioTarea
+} = require('../services/email.service');
+
 function iniciarRecordatorioTareas() {
-  const expresion = process.env.REMINDER_CRON || '0 8 * * *';
+
+  const expresion =
+    process.env.REMINDER_CRON || '0 8 * * *';
 
   cron.schedule(expresion, async () => {
-    try {
-      const inicioManana = new Date();
-      inicioManana.setDate(inicioManana.getDate() + 1);
-      inicioManana.setHours(0, 0, 0, 0);
 
-      const finManana = new Date(inicioManana);
-      finManana.setHours(23, 59, 59, 999);
+    try {
+
+      console.log('⏰ Ejecutando recordatorio diario de tareas...');
+
+      // Hoy 00:00
+      const hoy = new Date();
+      hoy.setHours(0, 0, 0, 0);
+
+      // Dentro de 3 días 23:59
+      const limite = new Date();
+      limite.setDate(limite.getDate() + 3);
+      limite.setHours(23, 59, 59, 999);
 
       const tareas = await Task.find({
-        estado: { $ne: 'terminada' },
-        recordatorioEnviado: false,
-        fechaLimite: { $gte: inicioManana, $lte: finManana }
-      }).populate('asignadoA', 'nombre email');
+        estado: {
+          $ne: 'terminada'
+        },
+        fechaLimite: {
+          $gte: hoy,
+          $lte: limite
+        }
+      })
+        .populate('asignadoA', 'nombre email')
+        .populate('proyecto', 'nombre')
+        .sort({
+          fechaLimite: 1
+        });
+
+      if (!tareas.length) {
+
+        console.log(
+          '✅ No existen tareas próximas a vencer.'
+        );
+
+        return;
+      }
+
+      // Agrupar tareas por usuario
+      const usuarios = {};
 
       for (const tarea of tareas) {
-        const { destinatarios, asunto, cuerpoHtml } = plantillaRecordatorioTarea(tarea, tarea.asignadoA);
-        await enviarCorreo({ destinatarios, asunto, cuerpoHtml });
-        tarea.recordatorioEnviado = true;
-        await tarea.save();
+
+        if (!tarea.asignadoA) continue;
+
+        const id =
+          tarea.asignadoA._id.toString();
+
+        if (!usuarios[id]) {
+
+          usuarios[id] = {
+
+            usuario: tarea.asignadoA,
+
+            tareas: []
+
+          };
+
+        }
+
+        usuarios[id].tareas.push(tarea);
+
       }
 
-      if (tareas.length) {
-        console.log(`📧 Recordatorios enviados: ${tareas.length} tarea(s)`);
+      // Enviar un correo por usuario
+      for (const item of Object.values(usuarios)) {
+
+        const { usuario, tareas } = item;
+
+        const {
+          destinatarios,
+          asunto,
+          cuerpoHtml
+        } = plantillaRecordatorioTarea(
+          usuario,
+          tareas
+        );
+
+        await enviarCorreo({
+          destinatarios,
+          asunto,
+          cuerpoHtml
+        });
+
+        console.log(
+          `📧 Recordatorio enviado a ${usuario.email} (${tareas.length} tarea(s))`
+        );
+
       }
+
+      console.log(
+        '✅ Finalizó el envío de recordatorios.'
+      );
+
     } catch (error) {
-      console.error('❌ Error en el job de recordatorios:', error.message);
+
+      console.error(
+        '❌ Error en el recordatorio diario:',
+        error
+      );
+
     }
+
   });
+
 }
 
 module.exports = iniciarRecordatorioTareas;
